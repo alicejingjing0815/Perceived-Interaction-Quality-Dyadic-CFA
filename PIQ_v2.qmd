@@ -1,0 +1,886 @@
+---
+title: "Perceived Interaction Quality_v2"
+subtitle: "Dyadic Confirmatory Factor Analysis & Measurement Invariance"
+author: "Ching-Yi Cheng"
+date: "December 10, 2026"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: false
+    code-tools: true
+execute:
+  echo: true
+  warning: true
+  message: false
+---
+# Part 1. Introduction and Research Questions
+## 1.1 Background
+Two people can walk away from the same conversation with different impressions of how it went. Perceived interaction quality refers here to a person's subjective evaluation of a particular interaction, including how engaging, smooth, natural, comfortable, and positive it felt.
+
+This project examines whether nine questionnaire items can be represented by a common perceived interaction quality factor and whether conversation partners' latent evaluations are associated.
+
+## 1.2 Research Questions
+**RQ1.** How well does a nine-item one-factor measurement model account for perceived interaction quality, and how does accounting for additional shared variance between QI8 and QI9 affect model fit?
+
+**RQ2.** To what extent are conversation partners' latent evaluations associated after accounting for cross-partner item residual covariances and within-partner QI8–QI9 local dependence?
+
+**RQ3.** Are equal factor loadings and item intercepts across Partner A and Partner B consistent with the data, given a common nine-item factor structure?
+
+## 1.3 Expectations and Analytic Approach
+Because both partners experienced the same conversation, their latent evaluations may be positively associated. This association is estimated rather than assumed, and model selection is not based on obtaining the largest partner correlation.
+
+The preliminary analyses examine three nine-item specifications: a one-factor model, a one-factor model with a QI8–QI9 residual covariance, and a model in which QI8 and QI9 also load on an orthogonal specific factor with equal loadings. All nine items are retained. QI8 and QI9 explicitly assess comfort and positive feelings, which motivates examining their additional shared variance. However, other items also concern subjective experience, including enjoyment in QI3; this distinction does not establish a separate construct.
+
+The dyadic analyses then compare a baseline model with one quality factor per partner, a model adding nine corresponding cross-partner item residual covariances, and a model additionally allowing QI8–QI9 residual covariances within each partner. A specific-factor representation of the QI8–QI9 dependence is examined as an alternative parameterization. D3 provides the baseline structure for sequential configural, metric, and scalar invariance comparisons across the ID-assigned partner positions.
+
+Models are estimated using maximum likelihood, with full-information maximum likelihood for missing responses. Evaluation considers overall fit, parameter estimates, likelihood-ratio tests for nested models, and information criteria. Preliminary individual-record analyses and dyadic analyses remain exploratory because the present models do not account for repeated participation across conversations in the round-robin design.
+
+## 1.4 Dataset
+The dataset includes 218 participants across 46 sessions, with ratings from both partners for 412 conversations. Within each session, participants spoke with multiple partners in a round-robin design. Each conversation contributed two sets of ratings, and each participant could contribute ratings for several conversations.
+
+Individual rating records are stored in `piq_dat`. For dyadic analyses, reciprocal ratings are matched and reshaped into `piq_dyad`, with one row per conversation. Partner A is the person with the lower ID and Partner B is the person with the higher ID; these labels do not represent substantive roles. These sample counts should be checked against the sample-summary output, particularly if participant IDs can recur across sessions.
+
+**Note.** The data were provided by Dr. Erin Heerey's lab and are restricted to course use. The analysis code documents how the data were prepared and analyzed.
+
+## 1.5 Conceptual Dyadic Model
+```{mermaid}
+%%| label: fig-conceptual-model
+%%| fig-cap: "Conceptual dyadic measurement model."
+flowchart TB
+    A(("Partner A perceived<br/>interaction quality"))
+    B(("Partner B perceived<br/>interaction quality"))
+    A <--> B
+    A --> IA["Partner A item responses"]
+    B --> IB["Partner B item responses"]
+```
+
+# Part 2. Data Preparation and Validation
+## 2.1 Load Packages and Import Data
+```{r}
+#| label: setup
+library(readr)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(psych)
+library(gt)
+library(lavaan)
+library(ggplot2)
+library(semPlot)
+
+options(dplyr.summarise.inform = FALSE)
+```
+
+```{r}
+piq_raw <- readr::read_csv(
+  "piq_scored_all.csv",
+  show_col_types = FALSE
+)
+```
+
+## 2.2 Define Variables and Analysis Helpers
+```{r}
+#| label: helpers
+qi_items_9 <- paste0("QI", 1:9)
+
+id_columns <- c(
+  "StudySessionID",
+  "ConversationNum",
+  "PID",
+  "ptrID"
+)
+
+required_columns <- c(id_columns, qi_items_9)
+missing_columns <- setdiff(required_columns, names(piq_raw))
+
+if (length(missing_columns) > 0L) {
+  stop(
+    "Required columns are missing: ",
+    paste(missing_columns, collapse = ", ")
+  )
+}
+```
+
+
+```{r}
+fit_indices <- c(
+  "chisq", "df", "pvalue",
+  "cfi", "tli", "rmsea",
+  "rmsea.ci.lower", "rmsea.ci.upper",
+  "srmr"
+)
+
+fit_row <- function(fit, label) {
+  values <- lavaan::fitMeasures(fit, fit_indices)
+  tibble::as_tibble_row(as.list(values)) |>
+    mutate(
+      Model = label,
+      N = as.integer(lavaan::lavInspect(fit, "nobs")),
+      .before = 1
+    )
+}
+
+show_fit <- function(table) {
+  table |>
+    gt::gt() |>
+    gt::cols_label(
+      N = "Records",
+      chisq = "Chi-square",
+      df = "df",
+      pvalue = "p",
+      cfi = "CFI",
+      tli = "TLI",
+      rmsea = "RMSEA",
+      rmsea.ci.lower = "90% CI lower",
+      rmsea.ci.upper = "90% CI upper",
+      srmr = "SRMR"
+    ) |>
+    gt::fmt_integer(columns = c(N, df)) |>
+    gt::fmt_number(columns = chisq, decimals = 2) |>
+    gt::fmt_number(
+      columns = c(
+        pvalue, cfi, tli, rmsea,
+        rmsea.ci.lower, rmsea.ci.upper, srmr
+      ),
+      decimals = 3
+    ) |>
+    gt::sub_missing(missing_text = "—")
+}
+```
+
+
+```{r}
+partner_correlation <- function(fit) {
+  unname(
+    lavaan::lavInspect(fit, "cor.lv")["quality_A", "quality_B"]
+  )
+}
+```
+
+
+```{r}
+# Check whether the model converged
+check_fit <- function(fit) {
+  if (!isTRUE(lavaan::lavInspect(fit, "converged"))) {
+    stop("A model did not converge. Inspect it before interpreting results.")
+  }
+  invisible(fit)
+}
+```
+
+## 2.3 Select IDs and Item Responses
+```{r}
+#| label: select-data
+# Select the required analysis columns (824 individual rating records)
+piq_dat <- piq_raw |>
+  select(all_of(required_columns))
+
+numeric_items <- vapply(piq_dat[qi_items_9], is.numeric, logical(1))
+if (!all(numeric_items)) {
+  stop("All QI items must be numeric before analysis.")
+}
+
+glimpse(piq_dat)
+```
+
+## 2.4 Check ID Completeness and Self-Ratings
+```{r}
+#| label: id-checks
+id_check <- piq_dat |>
+  summarise(
+    rating_records = n(),
+    missing_session = sum(is.na(StudySessionID)),
+    missing_round = sum(is.na(ConversationNum)),
+    missing_PID = sum(is.na(PID)),
+    missing_partner = sum(is.na(ptrID)),
+    self_ratings = sum(PID == ptrID, na.rm = TRUE)
+  )
+
+id_check |>
+  gt::gt() |>
+  gt::tab_header(title = "ID and Rating-Record Checks")
+
+```
+
+## 2.5 Summarize Item Responses
+```{r}
+#| label: item-descriptives
+item_descriptives <- piq_dat |>
+  select(all_of(qi_items_9)) |>
+  psych::describe() |>
+  as.data.frame() |>
+  tibble::rownames_to_column("Item") |>
+  select(Item, n, mean, sd, median, min, max, skew, kurtosis)
+
+item_descriptives |>
+  gt::gt() |>
+  gt::tab_header(
+    title = "Item Descriptive Statistics",
+    subtitle = "Perceived interaction quality (9 items)"
+  ) |>
+  gt::cols_label(
+    n = "N", mean = "M", sd = "SD", median = "Median",
+    min = "Min", max = "Max", skew = "Skewness", kurtosis = "Kurtosis"
+  ) |>
+  gt::fmt_number(
+    columns = c(mean, sd, median, skew, kurtosis),
+    decimals = 2
+  ) |>
+  gt::tab_source_note(
+    source_note = "N represents nonmissing rating records, not independent participants."
+  )
+```
+
+# Part 3. Preliminary One-Factor CFA (Individual Rating Records)
+## 3.1 Test 1: Initial Nine-Item One-Factor Model
+```{r}
+#| label: prelim-test1
+qi_model1 <- "
+  perceived_interaction_quality =~
+    QI1 + QI2 + QI3 + QI4 + QI5 + QI6 + QI7 + QI8 + QI9
+"
+
+qi_fit1 <- lavaan::cfa(
+  model = qi_model1,
+  data = piq_dat,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_fit1, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+
+```{r}
+lavaan::modindices(qi_fit1) |>
+  filter(op == "~~", lhs != rhs) |>
+  arrange(desc(mi)) |>
+  select(lhs, op, rhs, mi, epc, sepc.all) |>
+  slice_head(n = 10) |>
+  gt::gt() |>
+  gt::tab_header(title = "Top Modification Indices (Test 1)") |>
+  gt::fmt_number(columns = c(mi, epc, sepc.all), decimals = 3)
+```
+
+## 3.2 Test 2: Nine-Item Model with QI8–QI9 Residual Covariance
+```{r}
+#| label: prelim-test2
+qi_model2 <- "
+  perceived_interaction_quality =~
+    QI1 + QI2 + QI3 + QI4 + QI5 + QI6 + QI7 + QI8 + QI9
+    
+  QI8 ~~ QI9
+"
+
+qi_fit2 <- lavaan::cfa(
+  model = qi_model2,
+  data = piq_dat,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_fit2, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+## 3.3 Test 3 (Revised): Nine-Item Bifactor / Specific-Factor Model for QI8–QI9
+Each item loads on the general factor, while QI8 and QI9 also load on an orthogonal specific factor. With its variance fixed to 1, the two specific-factor loadings are constrained to equality to identify this representation of their additional shared variance. This specification does not independently establish an affective subscale or identify a source of method bias.
+```{r}
+#| label: prelim-bifactor
+qi_model_bi <- "
+  perceived_interaction_quality =~
+    QI1 + QI2 + QI3 + QI4 + QI5 + QI6 + QI7 + QI8 + QI9
+
+  # Specific Factor for QI8-QI9
+  affect_specific =~ s1*QI8 + s1*QI9
+
+  # Constrain the general and specific factors to be orthogonal
+  perceived_interaction_quality ~~ 0*affect_specific
+"
+
+qi_fit_bi <- lavaan::cfa(
+  model = qi_model_bi,
+  data = piq_dat,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_fit_bi, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+## 3.4 Summarize Preliminary Model Fit and Standardized Loadings
+```{r}
+#| label: prelim-summary
+individual_fit_table <- bind_rows(
+  fit_row(qi_fit1, "Test 1: Nine-item one-factor CFA"),
+  fit_row(qi_fit2, "Test 2: Nine-item CFA + QI8–QI9 residual covariance"),
+  fit_row(qi_fit_bi, "Test 3 (Revised): Nine-item bifactor (QI8–QI9 specific factor)")
+)
+
+individual_fit_table |>
+  show_fit() |>
+  gt::tab_header(title = "Preliminary Nine-Item CFA Results") |>
+  gt::tab_source_note(
+    source_note = "Rows represent individual rating records (N = 824)."
+  )
+```
+
+# Part 4. Construct the Dyadic Dataset
+## 4.1 Assign Partner Labels (Indistinguishable Dyads)
+```{r}
+#| label: assign-partners
+piq_pair_long <- piq_dat |>
+  mutate(
+    A_ID = pmin(PID, ptrID),
+    B_ID = pmax(PID, ptrID),
+    member = if_else(PID == A_ID, "A", "B")
+  )
+```
+
+## 4.2 Check Reciprocal Pair Completeness
+```{r}
+#| label: pair-completeness
+pair_check <- piq_pair_long |>
+  group_by(StudySessionID, ConversationNum, A_ID, B_ID) |>
+  summarise(
+    n_records = n(),
+    n_A = sum(member == "A"),
+    n_B = sum(member == "B"),
+    .groups = "drop"
+  )
+
+pair_check |>
+  count(n_records, n_A, n_B, name = "Conversations") |>
+  gt::gt() |>
+  gt::tab_header(title = "Reciprocal Pair Completeness")
+
+incomplete_pairs <- pair_check |>
+  filter(n_records != 2L | n_A != 1L | n_B != 1L)
+
+if (nrow(incomplete_pairs) > 0L) {
+  print(incomplete_pairs)
+  stop("Some conversations do not have exactly one rating per partner.")
+}
+```
+
+## 4.3 Reshape to Wide Format (piq_dyad)
+```{r}
+#| label: reshape-dyad
+piq_dyad <- piq_pair_long |>
+  select(
+    StudySessionID, ConversationNum, A_ID, B_ID, member,
+    all_of(qi_items_9)
+  ) |>
+  pivot_wider(
+    id_cols = c(StudySessionID, ConversationNum, A_ID, B_ID),
+    names_from = member,
+    values_from = all_of(qi_items_9),
+    names_glue = "{.value}_{member}"
+  ) |>
+  arrange(StudySessionID, ConversationNum, A_ID, B_ID)
+
+stopifnot(
+  nrow(piq_dyad) == nrow(pair_check),
+  nrow(piq_dat) == 2L * nrow(piq_dyad)
+)
+
+glimpse(piq_dyad)
+```
+
+## 4.4 Summarize the Analytic Sample
+```{r}
+#| label: sample-summary
+sample_summary <- tibble(
+  Unit = c(
+    "Individual rating records",
+    "Participants (session–PID combinations)",
+    "Sessions",
+    "Reciprocally matched conversations"
+  ),
+  N = c(
+    nrow(piq_dat),
+    piq_dat |> distinct(StudySessionID, PID) |> nrow(),
+    n_distinct(piq_dat$StudySessionID),
+    nrow(piq_dyad)
+  )
+)
+
+sample_summary |>
+  gt::gt() |>
+  gt::tab_header(title = "Analytic Sample Summary") |>
+  gt::fmt_integer(columns = N)
+```
+
+# Part 5. Dyadic Confirmatory Factor Analysis
+## 5.1 Model D1: Initial Nine-Item Dyadic CFA (Baseline)
+```{r}
+#| label: dyad-d1
+qi_dyad_model_d1 <- "
+  quality_A =~
+    QI1_A + QI2_A + QI3_A + QI4_A + QI5_A + QI6_A + QI7_A + QI8_A + QI9_A
+  quality_B =~
+    QI1_B + QI2_B + QI3_B + QI4_B + QI5_B + QI6_B + QI7_B + QI8_B + QI9_B
+
+  quality_A ~~ quality_B
+"
+
+qi_dyad_fit_d1 <- lavaan::cfa(
+  model = qi_dyad_model_d1,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_dyad_fit_d1, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+## 5.2 Model D2: Dyadic CFA with Cross-Partner Item Residual Covariances (Modeling by Design)
+```{r}
+#| label: dyad-d2
+qi_dyad_model_d2 <- "
+  quality_A =~
+    QI1_A + QI2_A + QI3_A + QI4_A + QI5_A + QI6_A + QI7_A + QI8_A + QI9_A
+  quality_B =~
+    QI1_B + QI2_B + QI3_B + QI4_B + QI5_B + QI6_B + QI7_B + QI8_B + QI9_B
+
+  quality_A ~~ quality_B
+
+  # Cross-Partner Covariances（Modeling by design）
+  QI1_A ~~ QI1_B
+  QI2_A ~~ QI2_B
+  QI3_A ~~ QI3_B
+  QI4_A ~~ QI4_B
+  QI5_A ~~ QI5_B
+  QI6_A ~~ QI6_B
+  QI7_A ~~ QI7_B
+  QI8_A ~~ QI8_B
+  QI9_A ~~ QI9_B
+"
+
+qi_dyad_fit_d2 <- lavaan::cfa(
+  model = qi_dyad_model_d2,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_dyad_fit_d2, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+## 5.3 Model D3: Dyadic CFA with Cross-Partner Covariances + Within-Partner QI8–QI9 Residual Covariances
+```{r}
+#| label: dyad-d3
+qi_dyad_model_d3 <- "
+# General interaction quality factor
+  quality_A =~
+    QI1_A + QI2_A + QI3_A + QI4_A + QI5_A + QI6_A + QI7_A + QI8_A + QI9_A
+  quality_B =~
+    QI1_B + QI2_B + QI3_B + QI4_B + QI5_B + QI6_B + QI7_B + QI8_B + QI9_B
+
+  quality_A ~~ quality_B
+
+  # Cross-Partner Covariances
+  QI1_A ~~ QI1_B
+  QI2_A ~~ QI2_B
+  QI3_A ~~ QI3_B
+  QI4_A ~~ QI4_B
+  QI5_A ~~ QI5_B
+  QI6_A ~~ QI6_B
+  QI7_A ~~ QI7_B
+  QI8_A ~~ QI8_B
+  QI9_A ~~ QI9_B
+
+  # Within-Partner QI8–QI9 Residual Covariances
+  QI8_A ~~ QI9_A
+  QI8_B ~~ QI9_B
+"
+
+qi_dyad_fit_d3 <- lavaan::cfa(
+  model = qi_dyad_model_d3,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_dyad_fit_d3, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+## 5.4 Model D4: Dyadic Bifactor / Specific-Factor Model (QI8–QI9 Specific Factors)
+Model D4, which represents the QI8–QI9 shared variance as a specific factor (bifactor structure), is statistically equivalent to D3. Both models yielded identical fit: χ²(123) = 348.41, AIC = 20,734.70, BIC = 21,000.09, CFI = .944, TLI = .930, RMSEA = .067, 90% CI [.059, .075], and SRMR = .042. This equivalence arises because, with equal loadings on each specific factor and orthogonality to the general factor, the specific-factor variance is algebraically identical to the QI8–QI9 residual covariance in D3 (e.g., for Partner A, 0.433² ≈ 0.188; for Partner B, 0.323² ≈ 0.104). Because the two models cannot be distinguished empirically, the choice between them rests on theoretical grounds. D4 was preferred because it interprets the QI8–QI9 dependence as a substantive specific factor rather than as unexplained residual covariance. The specific-factor loadings were significant for both partners (Partner A: λ = 0.43, p < .001; Partner B: λ = 0.32, p < .001), and the general-factor loadings were unchanged from D3.
+```{r}
+#| label: dyad-d4-bifactor
+qi_dyad_model_d4 <- "
+  # General interaction quality factor
+  quality_A =~
+    QI1_A + QI2_A + QI3_A + QI4_A + QI5_A + QI6_A + QI7_A + QI8_A + QI9_A
+  quality_B =~
+    QI1_B + QI2_B + QI3_B + QI4_B + QI5_B + QI6_B + QI7_B + QI8_B + QI9_B
+
+  # Specific factor for QI8–QI9
+  spec_A =~ sA*QI8_A + sA*QI9_A
+  spec_B =~ sB*QI8_B + sB*QI9_B
+
+  # General factors are correlated
+  # Specific factors are orthogonal to the general factors
+  quality_A ~~ quality_B
+  quality_A ~~ 0*spec_A + 0*spec_B
+  quality_B ~~ 0*spec_A + 0*spec_B
+  spec_A ~~ 0*spec_B
+
+  # Cross-Partner Covariances
+  QI1_A ~~ QI1_B
+  QI2_A ~~ QI2_B
+  QI3_A ~~ QI3_B
+  QI4_A ~~ QI4_B
+  QI5_A ~~ QI5_B
+  QI6_A ~~ QI6_B
+  QI7_A ~~ QI7_B
+  QI8_A ~~ QI8_B
+  QI9_A ~~ QI9_B
+"
+
+qi_dyad_fit_d4 <- lavaan::cfa(
+  model = qi_dyad_model_d4,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  std.lv = TRUE
+) |>
+  check_fit()
+
+summary(qi_dyad_fit_d4, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+```{r}
+library(semPlot)
+semPaths(
+  qi_dyad_fit_d4,
+  whatLabels = "std",               
+  layout = "tree2",                
+  bifactor = c("quality_A", "quality_B"), 
+  nCharNodes = 0,                   
+  edge.label.cex = 0.65,            
+  edge.label.position = 0.6,        
+  sizeMan = 4.5,                    
+  sizeLat = 7,                      
+  residuals = FALSE,                
+  intercepts = FALSE,               
+  mar = c(4, 2, 4, 2)               
+)
+```
+
+
+## 5.5 Compare Dyadic Model Fit and Partner Latent Correlations
+```{r}
+#| label: dyad-compare
+dyadic_fit_table <- bind_rows(
+  fit_row(qi_dyad_fit_d1, "D1: Nine-item dyadic CFA (baseline)"),
+  fit_row(qi_dyad_fit_d2, "D2: + Cross-partner item residual covariances"),
+  fit_row(qi_dyad_fit_d3, "D3: + Cross-partner & QI8–QI9 residual covariances"),
+  fit_row(qi_dyad_fit_d4, "D4: + Cross-partner cov & QI8–QI9 specific factors")
+) |>
+  mutate(
+    Partner_latent_r = c(
+      partner_correlation(qi_dyad_fit_d1),
+      partner_correlation(qi_dyad_fit_d2),
+      partner_correlation(qi_dyad_fit_d3),
+      partner_correlation(qi_dyad_fit_d4)
+    )
+  )
+
+dyadic_fit_table |>
+  show_fit() |>
+  gt::fmt_number(columns = Partner_latent_r, decimals = 3) |>
+  gt::cols_label(Partner_latent_r = "Partner latent r") |>
+  gt::tab_header(title = "Dyadic CFA Model Fit & Partner Latent Correlations")
+```
+
+## 5.6 Nested Model Chi-Square Comparison (D1 vs D2 vs D3)
+D1, D2, and D3 are compared using nested-model likelihood-ratio tests. D3 and D4 produced identical fit in the supplied results and are not ranked using a likelihood-ratio test or information criteria. D3 provides the baseline for the invariance analyses.
+
+The chi-square difference tests indicated that adding the nine cross-partner residual covariances (D1 → D2) did not significantly improve model fit, Δχ²(9) = 7.17, p = .619. These covariances were nevertheless retained in subsequent models because they reflect the dyadic design, in which the same item is answered by both partners. In contrast, adding the within-partner QI8–QI9 residual covariances (D2 → D3) significantly improved fit, Δχ²(2) = 62.24, p < .001. D3 also had the lowest χ² (348.41) and AIC (20,735). Its BIC (21,000) was nearly identical to that of D1 (21,003) and lower than that of D2 (21,050). These results suggest that QI8 and QI9 share variance beyond the general interaction quality factor, and that this local dependence should be modeled.
+```{r}
+anova(qi_dyad_fit_d1, qi_dyad_fit_d2, qi_dyad_fit_d3)
+```
+# Part 6. Dyadic Measurement Invariance (Partner A vs. Partner B)
+Because Partner A and Partner B were assigned arbitrarily based on ID order (i.e., the dyads are indistinguishable), measurement invariance was tested across partners using Model D3 as the baseline model. I selected D3 over D4 for two reasons. First, the two models were statistically equivalent (identical χ², AIC, BIC, and fit indices), so fit could not distinguish them. Second, D3 is more parsimonious (簡約的) in its interpretation: the QI8–QI9 association is treated as a within-partner residual covariance (local dependence), whereas D4 requires a specific factor that is defined by only two indicators with equality-constrained loadings and therefore cannot be treated as an established, independent construct. D4 is retained as a complementary interpretation of the same QI8–QI9 shared variance.
+
+The following models are tested sequentially:
+
+1. **Configural model.** Both partners have the same factor pattern. Loadings and item intercepts are freely estimated across positions; both latent means are fixed to 0 and both latent variances to 1 for identification. The specified residual covariances are freely estimated.
+2. **Metric model.** Corresponding unstandardized loadings are constrained to equality. Partner A's latent variance remains fixed to 1, while Partner B's latent variance is freely estimated. Both latent means remain fixed to 0.
+3. **Scalar model.** Corresponding item intercepts are additionally constrained to equality. Partner A's latent mean remains fixed to 0, while Partner B's latent mean is freely estimated. The metric model's variance specification is retained.
+
+All three models use `auto.fix.first = FALSE` so that the first loading is not also fixed when latent variances define the reference scale. Residual variances and within-partner QI8–QI9 residual covariances are not constrained to equality across positions. Consequently, this sequence does not test strict invariance or full dyadic exchangeability.
+
+## 6.1 Configural Invariance Model
+```{r}
+#| label: inv-configural
+qi_inv_config_model <- "
+ # General interaction quality factor
+  quality_A =~
+    QI1_A + QI2_A + QI3_A + QI4_A + QI5_A + QI6_A + QI7_A + QI8_A + QI9_A
+  quality_B =~
+    QI1_B + QI2_B + QI3_B + QI4_B + QI5_B + QI6_B + QI7_B + QI8_B + QI9_B
+
+  quality_A ~~ 1*quality_A
+  quality_B ~~ 1*quality_B
+  quality_A ~~ quality_B
+
+ # Cross-Partner Covariances
+  QI1_A ~~ QI1_B
+  QI2_A ~~ QI2_B
+  QI3_A ~~ QI3_B
+  QI4_A ~~ QI4_B
+  QI5_A ~~ QI5_B
+  QI6_A ~~ QI6_B
+  QI7_A ~~ QI7_B
+  QI8_A ~~ QI8_B
+  QI9_A ~~ QI9_B
+  
+ # Within-Partner QI8-QI9 Residual Covariances
+  QI8_A ~~ QI9_A
+  QI8_B ~~ QI9_B
+"
+
+qi_inv_config_fit <- lavaan::cfa(
+  model = qi_inv_config_model,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  meanstructure = TRUE,
+  auto.fix.first = FALSE
+) |>
+  check_fit()
+```
+
+## 6.2 Metric (Loading) Invariance Model
+```{r}
+#| label: inv-metric
+qi_inv_metric_model <- "
+  # Use identical labels l1–l9 to constrain corresponding loadings to be equal across Partner A and Partner B
+  quality_A =~
+    l1*QI1_A + l2*QI2_A + l3*QI3_A + l4*QI4_A + l5*QI5_A +
+    l6*QI6_A + l7*QI7_A + l8*QI8_A + l9*QI9_A
+  quality_B =~
+    l1*QI1_B + l2*QI2_B + l3*QI3_B + l4*QI4_B + l5*QI5_B +
+    l6*QI6_B + l7*QI7_B + l8*QI8_B + l9*QI9_B
+
+  # Fix Partner A's latent variance to 1 as the reference; freely estimate Partner B's latent variance
+  quality_A ~~ 1*quality_A
+  quality_B ~~ NA*quality_B
+  quality_A ~~ quality_B
+
+  # Cross-Partner Covariances
+  QI1_A ~~ QI1_B
+  QI2_A ~~ QI2_B
+  QI3_A ~~ QI3_B
+  QI4_A ~~ QI4_B
+  QI5_A ~~ QI5_B
+  QI6_A ~~ QI6_B
+  QI7_A ~~ QI7_B
+  QI8_A ~~ QI8_B
+  QI9_A ~~ QI9_B
+  
+   # Within-Partner QI8-QI9 Residual Covariances
+  QI8_A ~~ QI9_A
+  QI8_B ~~ QI9_B
+"
+
+qi_inv_metric_fit <- lavaan::cfa(
+  model = qi_inv_metric_model,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  meanstructure = TRUE,
+  auto.fix.first = FALSE
+) |>
+  check_fit()
+```
+
+## 6.3 Scalar (Intercept) Invariance Model
+```{r}
+#| label: inv-scalar
+qi_inv_scalar_model <- "
+  # Equal factor loadings (l1–l9)
+  quality_A =~
+    l1*QI1_A + l2*QI2_A + l3*QI3_A + l4*QI4_A + l5*QI5_A +
+    l6*QI6_A + l7*QI7_A + l8*QI8_A + l9*QI9_A
+  quality_B =~
+    l1*QI1_B + l2*QI2_B + l3*QI3_B + l4*QI4_B + l5*QI5_B +
+    l6*QI6_B + l7*QI7_B + l8*QI8_B + l9*QI9_B
+
+  # Equal intercepts (i1–i9)
+  QI1_A ~ i1*1
+  QI1_B ~ i1*1
+  QI2_A ~ i2*1
+  QI2_B ~ i2*1
+  QI3_A ~ i3*1
+  QI3_B ~ i3*1
+  QI4_A ~ i4*1
+  QI4_B ~ i4*1
+  QI5_A ~ i5*1
+  QI5_B ~ i5*1
+  QI6_A ~ i6*1
+  QI6_B ~ i6*1
+  QI7_A ~ i7*1
+  QI7_B ~ i7*1
+  QI8_A ~ i8*1
+  QI8_B ~ i8*1
+  QI9_A ~ i9*1
+  QI9_B ~ i9*1
+
+  # Fix A latent mean to 0 and variance to 1; free B latent mean and variance
+  quality_A ~ 0*1
+  quality_B ~ NA*1
+  quality_A ~~ 1*quality_A
+  quality_B ~~ NA*quality_B
+  quality_A ~~ quality_B
+
+  # Cross-Partner Covariances
+  QI1_A ~~ QI1_B
+  QI2_A ~~ QI2_B
+  QI3_A ~~ QI3_B
+  QI4_A ~~ QI4_B
+  QI5_A ~~ QI5_B
+  QI6_A ~~ QI6_B
+  QI7_A ~~ QI7_B
+  QI8_A ~~ QI8_B
+  QI9_A ~~ QI9_B
+  
+  # Within-Partner QI8-QI9 Residual Covariance
+  QI8_A ~~ QI9_A
+  QI8_B ~~ QI9_B
+"
+
+qi_inv_scalar_fit <- lavaan::cfa(
+  model = qi_inv_scalar_model,
+  data = piq_dyad,
+  estimator = "ML",
+  missing = "ML",
+  meanstructure = TRUE,
+  auto.fix.first = FALSE
+) |>
+  check_fit()
+```
+
+### Check
+```{r}
+lavaan::parTable(qi_inv_config_fit) |>
+  filter(op == "=~") |>
+  select(lhs, op, rhs, free, ustart, label)
+```
+
+## 6.4 Evaluate Measurement Invariance
+Constraining corresponding factor loadings to equality across partners did not significantly worsen model fit, Δχ²(8) = 6.53, p = .588. Adding equality constraints on item intercepts also did not significantly worsen fit, Δχ²(8) = 10.69, p = .220. The scalar model had the lowest AIC and BIC among the three models and was retained for subsequent interpretation and visualization. These findings support metric and scalar invariance across the ID-assigned partner positions under the current model. However, inference remains provisional because repeated participation across conversations in the round-robin design has not yet been accounted for.
+```{r}
+#| label: inv-compare
+invariance_fit_table <- bind_rows(
+  fit_row(qi_inv_config_fit, "1. Configural invariance"),
+  fit_row(qi_inv_metric_fit, "2. Metric (loading) invariance"),
+  fit_row(qi_inv_scalar_fit, "3. Scalar (intercept) invariance")
+) |>
+  mutate(
+    Delta_CFI = c(NA_real_, diff(cfi)),
+    Delta_RMSEA = c(NA_real_, diff(rmsea))
+  )
+
+invariance_fit_table |>
+  show_fit() |>
+  gt::fmt_number(columns = c(Delta_CFI, Delta_RMSEA), decimals = 3) |>
+  gt::cols_label(
+    Delta_CFI = "ΔCFI",
+    Delta_RMSEA = "ΔRMSEA"
+  ) |>
+  gt::tab_header(title = "Dyadic Measurement Invariance (Partner A vs. Partner B)")
+
+lavaan::lavTestLRT(
+  qi_inv_config_fit,
+  qi_inv_metric_fit,
+  qi_inv_scalar_fit
+) |>
+  as.data.frame() |>
+  tibble::rownames_to_column("Model") |>
+  gt::gt() |>
+  gt::tab_header(title = "Measurement Invariance LRT Comparison") |>
+  gt::fmt_number(columns = where(is.numeric), decimals = 3)
+```
+
+# Part 7. Visualize the Findings
+## 7.1 Observed Partner Mean Scores (All 9 Items)
+```{r}
+#| label: plot-observed-means
+partner_scores <- piq_dyad |>
+  mutate(
+    mean_A = rowMeans(as.matrix(pick(all_of(paste0(qi_items_9, "_A")))), na.rm = TRUE),
+    mean_B = rowMeans(as.matrix(pick(all_of(paste0(qi_items_9, "_B")))), na.rm = TRUE)
+  ) |>
+  filter(is.finite(mean_A), is.finite(mean_B))
+
+ggplot(partner_scores, aes(x = mean_A, y = mean_B)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.40, colour = "#216869", size = 2) +
+  scale_x_continuous(breaks = 1:7) +
+  scale_y_continuous(breaks = 1:7) +
+  coord_fixed(xlim = c(1, 7), ylim = c(1, 7)) +
+  labs(
+    title = "Observed Nine-Item Mean Scores Across Partners",
+    x = "Partner A observed mean QI score",
+    y = "Partner B observed mean QI score"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+## 7.2 Path Diagram of the Final Invariant Dyadic CFA Model
+Scalar-invariant dyadic CFA model of perceived interaction quality. Values are standardized estimates. Corresponding unstandardized factor loadings and item intercepts were constrained to equality across partner positions.
+```{r}
+#| label: plot-sempaths
+#| fig-width: 8
+#| fig-height: 8
+
+semPlot::semPaths(
+  object = qi_inv_scalar_fit,
+  what = "paths",
+  whatLabels = "std",
+  layout = "tree",
+  style = "ram",
+  rotation = 2,
+  nCharNodes = 0,
+  intercepts = FALSE,
+  residuals = FALSE,
+  exoCov = TRUE,
+  sizeMan = 6,        
+  sizeMan2 = 3.2,      
+  sizeLat = 8,
+  edge.label.cex = 0.75,
+  nDigits = 2,
+  fade = FALSE,
+  mar = c(2, 4, 2, 6)   
+)
+```
+
+# Part 8. Results, Interpretation, and Limitations
+## 8.1 Measurement Structure
+In the preliminary one-factor CFA, the QI8–QI9 residual covariance had the largest modification index (MI = 57.65), suggesting additional shared variance not captured by the general factor. This finding motivated exploratory models representing that dependence as either a residual covariance or an orthogonal two-item specific factor.
+
+In the dyadic analyses, adding cross-partner item residual covariances did not significantly improve fit (Δχ²(9) = 7.17, p = .619), whereas adding within-partner QI8–QI9 residual covariances did (Δχ²(2) = 62.24, p < .001). D3 and the specific-factor model D4 yielded identical fit. D3 was retained because it represents the additional association without assigning a substantive meaning to an unverified specific factor. All nine items were retained.
+
+## 8.2 Partner Association and Measurement Invariance
+The retained scalar model estimated a partner latent correlation of `r sprintf("%.3f", partner_correlation(qi_inv_scalar_fit))`. This describes the association between partners' latent evaluations, rather than absolute agreement.
+
+Equal loading constraints did not significantly worsen fit, Δχ²(8) = 6.53, p = .588, nor did additional equal intercept constraints, Δχ²(8) = 10.69, p = .220. The scalar model also had the lowest AIC and BIC among the invariance models. These results support equal loadings and intercepts across ID-assigned partner positions under the current model. They do not imply that partners evaluated the conversation identically.
+
+## 8.3 Limitations and Next Steps
+The main unresolved analytic issue is non-independence arising from the round-robin design. Although the dyadic models account for associations within each conversation, they do not account for the same participants appearing across multiple conversations. Standard errors and model-comparison tests therefore remain provisional. The next step is to address this dependence before drawing stronger conclusions about partner associations and measurement invariance. The data-informed QI8–QI9 modification also requires independent replication.
